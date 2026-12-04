@@ -34,6 +34,7 @@ jobs:
       - name: npm build frontend
         env:
           NODE_OPTIONS: --openssl-legacy-provider
+          VITE_MAPBOX_TOKEN: ${{ vars.MAPBOX_TOKEN }}
         run: |
           npm run build
       - name: deploy frontend to gh pages
