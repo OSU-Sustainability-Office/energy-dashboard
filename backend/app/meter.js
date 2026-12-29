@@ -4,6 +4,7 @@
  */
 import { connect, query as _query } from '/opt/nodejs/sql-access.js'
 import Meter from '/opt/nodejs/models/meter.js'
+import meterClasses from '/opt/nodejs/meter_classes.js'
 import Response from '/opt/nodejs/response.js'
 import { parse } from 'aws-lambda-multipart-parser'
 import { unzip } from 'zlib'
@@ -29,10 +30,32 @@ function verifyRange({ startDate, endDate }) {
   return startDate <= endDate && endDate - startDate <= MAX_RANGE_SECONDS
 }
 
-// Who is asking, so heavy clients can be identified in CloudWatch.
+// The point must exist for the meter class. Otherwise Meter throws, and a bad
+// request (e.g. from an old frontend build) comes back as a 500.
+function verifyPoint({ point, meterClass }) {
+  const points = meterClasses[meterClass]
+  return Boolean(points) && Object.values(points).includes(point)
+}
+
+function invalidPointMessage({ point, meterClass }) {
+  return `point ${point} is not available for meter class ${meterClass}`
+}
+
+// Who is asking, so heavy clients can be identified in CloudWatch. sourceIp and
+// userAgent belong to the proxy in front of API Gateway, so the client is only
+// visible in the request headers.
 function requestSource(event) {
   const identity = (event.requestContext && event.requestContext.identity) || {}
-  return { sourceIp: identity.sourceIp, userAgent: identity.userAgent }
+  const headers = Object.fromEntries(
+    Object.entries(event.headers || {}).map(([name, value]) => [name.toLowerCase(), value])
+  )
+  return {
+    sourceIp: identity.sourceIp,
+    userAgent: identity.userAgent,
+    origin: headers.origin,
+    referer: headers.referer,
+    forwardedFor: headers['x-forwarded-for']
+  }
 }
 
 // Get data for multiple meters => {id -> [{}...], ...}
@@ -64,6 +87,11 @@ export async function multiMeterData(event, context) {
     })
   )
   const response = new Response(event)
+  if (!verifyPoint({ point, meterClass })) {
+    response.statusCode = 400
+    response.body = JSON.stringify({ error: invalidPointMessage({ point, meterClass }) })
+    return response
+  }
   response.body = { data: [] }
   // Get data for each Response [inefficient, should switch to transaction eventually]
   for (let query of meterList) {
@@ -79,8 +107,9 @@ export async function multiMeterData(event, context) {
 // GET data for single meter
 export async function data(event, context) {
   let response = new Response(event)
-  const { point, meterClass } = event.queryStringParameters
-  const { id, startDate, endDate } = parseParameters(event.queryStringParameters)
+  const params = event.queryStringParameters || {}
+  const { point, meterClass } = params
+  const { id, startDate, endDate } = parseParameters(params)
   console.log('data request', JSON.stringify({ id, startDate, endDate, point, meterClass, ...requestSource(event) }))
 
   if (!verifyParameters({ id, startDate, endDate }) || !verifyRange({ startDate, endDate })) {
@@ -88,6 +117,12 @@ export async function data(event, context) {
     response.body = JSON.stringify({
       error: `id, startDate and endDate must be integers, with startDate <= endDate and a span of at most ${MAX_RANGE_SECONDS} seconds`
     })
+    return response
+  }
+
+  if (!verifyPoint({ point, meterClass })) {
+    response.statusCode = 400
+    response.body = JSON.stringify({ error: invalidPointMessage({ point, meterClass }) })
     return response
   }
 

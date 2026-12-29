@@ -4,6 +4,8 @@
  *               the data_layer (or data_store) VueX module
  */
 
+import { vi } from 'vitest'
+
 // CORS testing utility requires
 import testConfig from './assertedData/test_config.json'
 import { VerifyCORSResponse } from './utility/cors_test_utility.js'
@@ -80,6 +82,55 @@ describe('Testing data_layer related API endpoints...', () => {
     expect(res.statusCode).toBe(400)
   })
 
+  // Pre-2025 frontend builds ask for points their meter class no longer has
+  // (accumulated_real on Pacific Power, energy_change on solar). Those were
+  // thrown as 500s and set off the energy-MeterData-Errors alarm.
+  it('/data should reject a point the meter class does not have', async () => {
+    const wrongPoint = { ...MOCK_REQUEST_EVENT.queryStringParameters, point: 'accumulated_real', meterClass: 9990002 }
+    const res = await data({ ...MOCK_REQUEST_EVENT, queryStringParameters: wrongPoint })
+    expect(res.statusCode).toBe(400)
+  })
+
+  it('/data should reject an unknown meter class', async () => {
+    const unknownClass = { ...MOCK_REQUEST_EVENT.queryStringParameters, point: 'cubic_feet', meterClass: 1 }
+    const res = await data({ ...MOCK_REQUEST_EVENT, queryStringParameters: unknownClass })
+    expect(res.statusCode).toBe(400)
+  })
+
+  it('/data should reject a missing point', async () => {
+    const noPoint = { ...MOCK_REQUEST_EVENT.queryStringParameters }
+    delete noPoint.point
+    const res = await data({ ...MOCK_REQUEST_EVENT, queryStringParameters: noPoint })
+    expect(res.statusCode).toBe(400)
+  })
+
+  it('/data should reject a request with no query string', async () => {
+    const res = await data({ ...MOCK_REQUEST_EVENT, queryStringParameters: null })
+    expect(res.statusCode).toBe(400)
+  })
+
+  it('/data should log the Origin, Referer and X-Forwarded-For headers', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await data({
+        ...MOCK_REQUEST_EVENT,
+        headers: {
+          ...MOCK_REQUEST_EVENT.headers,
+          Referer: 'http://localhost:8080/#/map',
+          'X-Forwarded-For': '203.0.113.7, 130.176.0.1'
+        }
+      })
+      const [, logged] = log.mock.calls.find(([label]) => label === 'data request')
+      expect(JSON.parse(logged)).toMatchObject({
+        origin: MOCK_REQUEST_EVENT.headers.origin,
+        referer: 'http://localhost:8080/#/map',
+        forwardedFor: '203.0.113.7, 130.176.0.1'
+      })
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   it('/multiMeterData should return data for multiple metres...', async () => {
     /*
       Ok, assume a batch request involves the same point & meter class
@@ -120,6 +171,18 @@ describe('Testing data_layer related API endpoints...', () => {
     expect(jsonData['data'].length).toBe(2)
     expect(jsonData['data'][0]['readings'].length).toBeGreaterThan(10)
     expect(jsonData['data'][1]['readings'].length).toBeGreaterThan(10)
+  })
+
+  it('/multiMeterData should reject a point the meter class does not have', async () => {
+    const res = await multiMeterData({
+      headers: { ...MOCK_REQUEST_EVENT.headers },
+      body: JSON.stringify({
+        point: 'accumulated_real',
+        meterClass: 9990002,
+        datasets: [{ id: 92, startDate: 1641684600, endDate: 1642207500 }]
+      })
+    })
+    expect(res.statusCode).toBe(400)
   })
 
   // TODO maybe: fix solar meter upload test below
