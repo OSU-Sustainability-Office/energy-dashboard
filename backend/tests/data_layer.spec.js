@@ -131,6 +131,23 @@ describe('Testing data_layer related API endpoints...', () => {
     }
   })
 
+  it('/data should log the original client address from X-Forwarded-For', async () => {
+    const log = vi.spyOn(console, 'log')
+    const garbage = { ...MOCK_REQUEST_EVENT.queryStringParameters, id: 'abc' }
+    await data({
+      ...MOCK_REQUEST_EVENT,
+      headers: { ...MOCK_REQUEST_EVENT.headers, 'X-Forwarded-For': '203.0.113.7, 35.90.133.230' },
+      requestContext: { identity: { sourceIp: '35.90.133.230', userAgent: 'test-agent' } },
+      queryStringParameters: garbage
+    })
+    const [, logged] = log.mock.calls.find(([label]) => label === 'data request')
+    expect(JSON.parse(logged)).toMatchObject({
+      sourceIp: '35.90.133.230',
+      forwardedFor: '203.0.113.7, 35.90.133.230',
+      userAgent: 'test-agent'
+    })
+  })
+
   it('/multiMeterData should return data for multiple metres...', async () => {
     /*
       Ok, assume a batch request involves the same point & meter class
